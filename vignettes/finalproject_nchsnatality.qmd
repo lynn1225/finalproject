@@ -1,0 +1,8 @@
+---
+title: "Analysis of NCHS Natality Data"
+author: "Lynn Bi"
+date: "December 18, 2026"
+format: html
+---
+
+Currently in progress
