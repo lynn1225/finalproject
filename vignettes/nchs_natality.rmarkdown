@@ -1,0 +1,471 @@
+---
+title: "Analysis of NCHS Natality Data, with a focus on maternal gestational diabetes"
+author: "Lynn Bi"
+date: "December 18, 2026"
+format: html
+---
+
+# Overview:
+The two questions I aim to answer in the following analysis include:
+
+1. Descriptive Epidemiology: How do the maternal characteristics differ between mothers in the US diagnosed with maternal gestational diabetes vs not?
+    
+2. Association with adverse neonatal outcomes: Adjusting for age, race/ethnicity, socioeconomic factors, parity, pre-gestational BMI and infant sex, how is maternal gestational diabetes associated with adverse neonatal outcomes, including macrosomnia, preterm delivery and NICU admission? 
+
+```{r, set_up, echo = FALSE}
+#| output: false
+# Set up environment
+# remotes::install_github("vjcitn/nchsNatality")
+library(nchsNatality)
+library(dplyr) 
+library(tidyr)  
+library(purrr)
+library(gt)
+library(scales)
+library(splines)
+library(broom)
+library(ggplot2)
+
+# --- Paths ---
+nat_dir     <- "/Users/lynnbi/Documents/MPHChan_2026-2027/BST260/finalproject/natality2025"
+txt_file    <- file.path(nat_dir, "Nat2025PublicUS.c20260624.r20260922.txt")
+parquet_dir <- file.path(nat_dir, "nat_parquet")
+
+Sys.setenv(NCHS_NAT_PARQUET = parquet_dir)
+
+# --- One-time conversion ---
+if (length(list.files(parquet_dir, pattern = "\\.parquet$")) == 0) {
+  stopifnot("Text file not found" = file.exists(txt_file))
+  check_natality_file(txt_file)
+  natality_pack(txt_file, out_dir = parquet_dir)
+  
+}
+  
+```
+
+# Descriptive epidemiology
+3,619,990 birth certificates for live births in the US in 2025 were analyzed from the National Center for Health Statistics (NCHS) Natality database. Birth certificates to individuals who did not have singleton births or were not US residents were excluded from the analysis. 
+
+Of the 3,502,402 individuals with singleton births in the primary sample, 304,617 (8.7%) had gestational diabetes (GDM). Compared with individuals without GDM, those with GDM were older on average (mean [SD] age, 31.8 [5.5] vs. 29.6 [5.8] years). They had a higher average pre-pregnancy BMI (median [IQR] BMI, 30.0 [25.5–35.5] vs. 26.4 [22.7–31.2]), with nearly half classified as having obesity (49.7% vs. 30.0% across Classes I–III). 
+
+Racial and ethnic distributions differed markedly by GDM status. Non-Hispanic Asian (11.9% vs. 5.7%), Hispanic (29.3% vs. 26.9%), non-Hispanic American Indian/Alaska Native (1.0% vs. 0.6%), and non-Hispanic Native Hawaiian/Other Pacific Islander (0.4% vs. 0.3%) individuals made up larger shares of the GDM group, whereas non-Hispanic White (43.8% vs. 50.1%) and non-Hispanic Black (10.4% vs. 12.7%) individuals represented smaller shares.
+
+Educational attainment and insurance coverage were broadly similar across groups. High school completion rates were comparable (35.8% with GDM vs. 37.7% without GDM), and private insurance was the most common coverage type in both groups (54.5% vs. 52.6%), followed by Medicaid (38.8% in both).
+
+Obstetric history and care patterns also reflected a higher baseline risk profile in the GDM cohort. Individuals with GDM were more likely to be parous (63.2% vs. 58.7%), to have initiated prenatal care in the first trimester (77.6% vs. 74.7%), and to report prior adverse or assisted-reproduction histories—including previous cesarean delivery (20.0% vs. 15.0%), prior pregnancy terminations (33.7% vs. 27.9%), previous preterm birth (5.6% vs. 3.9%), and infertility treatment (3.7% vs. 2.3%).
+
+```{r, get_data_1, echo = FALSE}
+#| output: false
+# preliminary data exploration 
+nat <- arrow::open_dataset(Sys.glob(file.path(parquet_dir, "*.parquet")))
+lay <- natality_layout()      # one row per variable (name, position, etc.)
+vals <- natality_values()     # value labels / codings
+ 
+# View(lay)
+# View(vals) 
+```
+
+```{r, get_data_2, echo = FALSE}
+#| output: false
+vars <- c(
+  # demographics
+  "MAGER", "MRACEHISP", "MEDUC", "PAY_REC", "DMAR",
+  # risk factors
+  "BMI", "PRIORLIVE", "PRIORTERM", "LBO_REC", "RF_PPTERM", "RF_PHYPE",
+  "RF_GHYPE", "RF_EHYPE", "RF_INFTR", "RF_CESAR", "CIG_0", "WTGAIN",
+  "PRECARE", "PREVIS",
+  # exposure / cohort
+  "RF_PDIAB", "RF_GDIAB", "DPLURAL", "RESTATUS",
+  # delivery outcomes
+  "COMBGEST",  "DMETH_REC",
+  # neonatal outcomes
+  "DBWT", "SEX", "APGAR5", "AB_NICU",
+  "AB_AVEN1", "AB_AVEN6", "LD_INDL", 
+  # maternal outcomes
+  "MM_MTR", "MM_AICU", "MM_PLAC", "MM_RUPT","MM_UHYST","MM_AICU"
+) |> unique()
+
+
+cat_vars <- c(
+  "RF_PDIAB", "RF_GDIAB", "RF_PPTERM", "RF_PHYPE", "RF_GHYPE", "RF_EHYPE",
+  "RF_INFTR", "RF_CESAR",
+  "AB_NICU", "AB_AVEN1", "AB_AVEN6", "LD_INDL",
+  "MM_MTR", "MM_AICU", "MM_PLAC", "MM_RUPT", "MM_UHYST"
+)
+
+num_vars <- c(
+  "MAGER", "BMI", "DBWT", "WTGAIN", "PRECARE", "PREVIS", "PRIORLIVE",
+  "PRIORTERM", "CIG_0", "COMBGEST", "APGAR5", "MEDUC", "PAY_REC",
+  "LBO_REC", "DMETH_REC", "RESTATUS"
+)
+ 
+nat_raw <- read_natality(cols = vars)
+``` 
+
+
+```{r, cleanup_data, echo = FALSE}
+#| output: false
+# Clean up data
+d_all <- nat_raw |>
+  mutate(
+    # Handle NA values
+    across(all_of(num_vars), \(x) suppressWarnings(as.numeric(x))),
+    # Categorical variables where U = unknown
+    across(all_of(cat_vars), \(x) na_if(x, "U")),
+    # Numeric variables where 99 = unknown
+    across(c(COMBGEST, APGAR5, CIG_0, PRIORLIVE, PRIORTERM,
+             WTGAIN, PREVIS, PRECARE),
+           \(x) na_if(x, 99)),
+    # Categorical variables where 9 = unknown
+    across(c(MEDUC, PAY_REC, LBO_REC, DMETH_REC), \(x) na_if(x, 9)),
+    # Other variables
+    DBWT = na_if(DBWT, 9999),
+    BMI  = na_if(BMI, 99.9),
+    
+    # Handle demographic and other variables
+    age_grp = cut(MAGER, c(0, 20, 25, 30, 35, 40, 45, Inf), right = FALSE,
+                  labels = c("<20", "20-24", "25-29", "30-34", "35-39", "40-44", "45+")),
+    race_eth = factor(recode(MRACEHISP, "1" = "NH White", "2" = "NH Black", 
+                             "3" = "NH AIAN","4" = "NH Asian", "5" = "NH NHOPI",
+                             "6" = "NH Multiracial", "7" = "Hispanic", 
+                             .default = NA_character_),
+                      levels = c("NH White", "NH Black", "Hispanic", "NH Asian",
+                                 "NH AIAN", "NH NHOPI", "NH Multiracial")),
+    educ = factor(case_when(MEDUC %in% c("1", "2") ~ "<HS", MEDUC == "3" ~ "HS",
+                            MEDUC %in% c("4", "5") ~ "Some college",
+                            MEDUC %in% c("6", "7", "8") ~ "College or above"),
+                  levels = c("<HS", "HS", "Some college", "College or above")),
+    married = factor(case_when(DMAR =="1" ~ "Married", DMAR =="2" ~ "Unmarried"),
+                  levels = c("Married", "Unmarried")),
+    payer = factor(recode(PAY_REC, "1" = "Medicaid", "2" = "Private", "3" = "Self-pay",
+                          "4" = "Other", .default = NA_character_),
+                   levels = c("Private", "Medicaid", "Self-pay", "Other")),
+    
+    bmi_cat = relevel(cut(BMI, c(0, 18.5, 25, 30, 35, 40, Inf), right = FALSE,
+                          labels = c("Underweight", "Normal", "Overweight",
+                                     "Obese I", "Obese II", "Obese III")), ref = "Normal"), 
+    smoker = factor(if_else(CIG_0 > 0, "Smoker", "Non-smoker"),
+                    levels = c("Non-smoker", "Smoker")),
+    
+    parity  = factor(if_else(PRIORLIVE == 0, "Nulliparous", "Parous"),
+                     levels = c("Nulliparous", "Parous")),
+    gdm         = as.integer(RF_GDIAB == "Y"),
+  ) |>
+  filter(DPLURAL == 1, RESTATUS %in% 1:3)
+
+
+d1 <- filter(d_all, RF_GDIAB == "Y")   # column 1: GDM = 1
+d0 <- filter(d_all, RF_GDIAB == "N")   # column 2: GDM = 0
+```
+
+```{r, table_1, echo = FALSE}
+# 1. Formatting helpers
+fmt_n <- function(x) formatC(x, format = "d", big.mark = ",")
+npct  <- function(cond, denom) {
+  k <- sum(cond, na.rm = TRUE)
+  sprintf("%s (%.1f)", fmt_n(k), 100 * k / denom)
+}
+
+
+# 2. Row specifications
+hdr <- function(label) list(label = label, indent = 0, type = "header")
+pct <- function(label, f, indent = 1, denom = "all")
+  list(label = label, indent = indent, type = "pct", f = f, denom = denom)
+fun <- function(label, f, indent = 0)
+  list(label = label, indent = indent, type = "fun", f = f)
+
+specs <- list(
+  fun("No.", \(d) fmt_n(nrow(d))),
+  fun("Age, mean (SD), y", \(d) sprintf("%.1f (%.1f)", mean(d$MAGER), sd(d$MAGER))),
+
+  # ---- Race and ethnicity ----
+  hdr("Race and ethnicity"),
+  pct("Non-Hispanic White", \(d) d$MRACEHISP == "1"),
+  pct("Non-Hispanic Black", \(d) d$MRACEHISP == "2"),
+  pct("Non-Hispanic Asian", \(d) d$MRACEHISP == "4"),
+  pct("Non-Hispanic Native Hawaiian / Other Pacific Islander", \(d) d$MRACEHISP == "5"),
+  pct("Non-Hispanic American Indian / Alaskan Native", \(d) d$MRACEHISP == "3"),
+  pct("Non-Hispanic Multiracial", \(d) d$MRACEHISP =="6"),
+  pct("Hispanic", \(d) d$MRACEHISP == "7"),
+  pct("Unknown", \(d) d$MRACEHISP %in% c("8")  | is.na(d$MRACEHISP)),   
+  
+  # ---- Education ----
+  hdr("Education"),
+  pct("Some high school or less",  \(d) d$MEDUC %in% c("1", "2")),
+  pct("High school graduate",      \(d) d$MEDUC == "3"),
+  pct("Some college",              \(d) d$MEDUC %in% c("4", "5")),
+  pct("College graduate or above", \(d) d$MEDUC %in% c("6", "7", "8")),
+  pct("Unknown",                   \(d) !d$MEDUC %in% as.character(1:8)),
+
+  # ---- Insurance ----
+  hdr("Insurance"),
+  pct("Medicaid",          \(d) d$PAY_REC == "1"),
+  pct("Private insurance", \(d) d$PAY_REC == "2"),
+  pct("Self-pay",          \(d) d$PAY_REC == "3"),
+  pct("Other",             \(d) d$PAY_REC == "4"),
+  pct("Unknown",           \(d) !d$PAY_REC %in% as.character(1:4)),
+ 
+  # ---- Marital Status ----
+  hdr("Marital Status"),
+  pct("Married",          \(d) d$DMAR == "1"),
+  pct("Unmarried",        \(d) d$DMAR == "2"),
+  pct("Unknown",          \(d) !d$DMAR %in% as.character("1","2")),
+  
+  
+  # ---- Prenatal care ----
+  hdr("Prenatal care"),
+  pct("Started in 1st trimester", \(d) d$PRECARE %in% 1:3),
+  pct("Started in 2nd trimester", \(d) d$PRECARE %in% 4:6),
+  pct("Started in 3rd trimester", \(d) d$PRECARE %in% 7:10),
+  pct("None",                     \(d) d$PRECARE == 0),
+  pct("Unknown",                  \(d) is.na(d$PRECARE)),
+
+  # ---- Parity ----
+  hdr("Parity"),
+  pct("Nulliparous", \(d) d$parity =="Nulliparous"),
+  pct("Parous", \(d) d$parity =="Parous"), 
+  
+  # ---- Prior adverse outcomes ----
+  hdr("Prior Adverse Outcomes"),
+  pct("Previous preterm birth",       \(d) d$RF_PPTERM == "Y"),
+  pct("Previous cesarean delivery",   \(d) d$RF_CESAR == "Y"),
+  pct("Prior pregnancy terminations", \(d) d$PRIORTERM > 0),
+  pct("Infertility treatment used",   \(d) d$RF_INFTR == "Y"),
+
+  # ---- Pregestational BMI ----
+  hdr("Pregestational BMI"),
+  fun("Median (IQR)", \(d) {
+    q <- quantile(d$BMI, c(.25, .5, .75), na.rm = TRUE)
+    sprintf("%.1f (%.1f-%.1f)", q[2], q[1], q[3])
+  }, indent = 1),
+  pct("Underweight (<18.5)",         \(d) d$BMI < 18.5,                 1),
+  pct("Normal (18.5-24.9)",          \(d) d$BMI >= 18.5 & d$BMI < 25,   1),
+  pct("Overweight (25.0-29.9)",      \(d) d$BMI >= 25   & d$BMI < 30,   1),
+  pct("Obese class I (30.0-34.9)",   \(d) d$BMI >= 30   & d$BMI < 35,   1),
+  pct("Obese class II (35.0-39.9)",  \(d) d$BMI >= 35   & d$BMI < 40,   1),
+  pct("Obese class III (≥40.0)",     \(d) d$BMI >= 40,                  1),
+  pct("Unknown",                     \(d) is.na(d$BMI),                 1)
+)
+
+
+# 3. Evaluate each row on each dataset
+
+eval_row <- function(r, d) {
+  switch(r$type,
+    header = "",
+    fun    = r$f(d),
+    pct    = {
+      den <- if (r$denom == "bmi") sum(!is.na(d$BMI)) else nrow(d)
+      npct(r$f(d), den)
+    })
+}
+
+tab2 <- map_dfr(specs, function(r) {
+  tibble(
+    Characteristic = paste0(strrep("\u00A0", 4 * r$indent), r$label),
+    is_header      = r$type == "header",
+    c1 = eval_row(r, d1),
+    c0 = eval_row(r, d0),
+    ct = eval_row(r, d_all)
+  )
+})
+
+
+# 4. Formatted table
+tab2_gt <- gt(tab2) |>
+  cols_hide(is_header) |>
+  cols_label(
+    Characteristic = "Characteristic",
+    c1 = md("**RF_GDIAB = 1**<br>(GDM)"),
+    c0 = md("**RF_GDIAB = 0**<br>(no GDM)"),
+    ct = md("**Total population**")
+  ) |>
+  tab_spanner(label = "No. (%)", columns = c(c1, c0, ct)) |>
+  tab_style(style = cell_text(weight = "bold"),
+            locations = cells_body(columns = Characteristic, rows = is_header)) |>
+  cols_align("right", columns = c(c1, c0, ct)) |>
+  tab_header(title = "Maternal characteristics by gestational diabetes status, US singleton births, 2025") 
+
+tab2_gt 
+
+```
+
+Trends in age-specific rates of GDM in individuals  based on 5-year stratified age groups were calculated. Overall rates of GDM rose steadily with maternal age across 5-year age strata. Prevalence was lowest among individuals younger than 20 years (2.6%) and increased progressively across each successive age group: 4.9% at ages 20–24 years, 7.7% at 25–29 years, 9.8% at 30–34 years, 12.4% at 35–39 years, 15.8% at 40–44 years, and 18.1% among those aged 45 years and older.
+
+This positive age gradient was observed within every racial and ethnic group*, though baseline prevalence and the steepness of the slope varied substantially. Across nearly all age strata, non-Hispanic Asian and non-Hispanic American Indian/Alaska Native individuals exhibited the highest GDM prevalence, followed by non-Hispanic Native Hawaiian/Other Pacific Islander and Hispanic individuals, whereas non-Hispanic White and non-Hispanic Black individuals had the lowest prevalence at nearly every age. 
+
+*Note: Prevalence among non-Hispanic Native Hawaiian/Other Pacific Islander individuals appeared to decline in the oldest age group (≥45 years). However, estimates for American Indian/Alaska Native, Native Hawaiian/Other Pacific Islander, and multiracial individuals were less precise at the extremes of maternal age due to smaller sample sizes.
+
+```{r, gdm_age, echo = FALSE}
+d_cohort <- d_all |>
+  filter(DPLURAL == 1, RF_PDIAB == "N", !is.na(RF_GDIAB))
+
+gdm_age <- d_cohort |>
+  group_by(age_grp) |>
+  summarise(n = n(), cases = sum(gdm), rate = 100 * cases / n,
+            lo = 100 * binom.test(cases, n)$conf.int[1],
+            hi = 100 * binom.test(cases, n)$conf.int[2],
+            .groups = "drop")
+
+ggplot(gdm_age, aes(age_grp, rate)) +
+  geom_col(width = 0.7) +
+  geom_errorbar(aes(ymin = lo, ymax = hi), width = 0.2) +
+  geom_text(aes(label = sprintf("%.1f%%", rate)), vjust = -1.2, size = 3.5) +
+  labs(x = "Maternal age group (years)", y = "Gestational diabetes prevalence (%)",
+       title = "Gestational diabetes prevalence by maternal age") 
+```
+
+
+```{r, gdm_age_race, echo = FALSE}
+gdm_race_age <- d_cohort |>
+  filter(!is.na(race_eth)) |>
+  group_by(race_eth, age_grp) |>
+  summarise(n = n(), cases = sum(gdm), rate = 100 * cases / n, .groups = "drop")
+
+ggplot(gdm_race_age, aes(age_grp, rate, color = race_eth, group = race_eth)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.5) +
+  scale_color_brewer(palette = "Dark2") +
+  labs(x = "Maternal age group (years)", y = "Gestational diabetes prevalence (%)",
+       title = "Gestational diabetes prevalence by maternal age and race/ethnicity")  
+
+```
+In multivariable logistic regression adjusting for race and ethnicity, prepregnancy BMI, educational attainment, and parity, each additional year of maternal age was associated with 7.3% higher odds of GDM (aOR, 1.073; 95% CI, 1.072–1.074; P < .001), corresponding to 42% higher odds per 5-year increase in age (aOR, 1.42; 95% CI, 1.42–1.43). Prepregnancy BMI was similarly associated with GDM, with each 1-unit (kg/m²) increase conferring 7.0% higher odds (aOR, 1.070; 95% CI, 1.070–1.071; P < .001), or 41% higher odds per 5-kg/m² increase (aOR, 1.41; 95% CI, 1.40–1.41). Compared with individuals with less than a high school education, odds of GDM decreased monotonically across higher educational levels: high school graduates (aOR, 0.97; 95% CI, 0.96–0.99; P < .001), those with some college (aOR, 0.96; 95% CI, 0.94–0.97; P < .001), and college graduates or above (aOR, 0.76; 95% CI, 0.75–0.78; P < .001). Parous individuals also had lower adjusted odds of GDM than nulliparous individuals (aOR, 0.90; 95% CI, 0.89–0.91; P < .001).
+
+Substantial racial and ethnic disparities persisted after accounting for age, BMI, education, and parity. Relative to non-Hispanic White individuals, non-Hispanic Asian individuals had 2.70-fold higher odds of GDM (aOR, 2.70; 95% CI, 2.66–2.74; P < .001), followed by non-Hispanic American Indian/Alaska Native (aOR, 1.71; 95% CI, 1.64–1.78; P < .001), non-Hispanic Native Hawaiian/Other Pacific Islander (aOR, 1.21; 95% CI, 1.13–1.29; P < .001), Hispanic (aOR, 1.19; 95% CI, 1.18–1.21; P < .001), and non-Hispanic multiracial individuals (aOR, 1.03; 95% CI, 1.00–1.06; P = .022). Conversely, after adjustment for BMI and socioeconomic factors, non-Hispanic Black individuals had significantly lower odds of GDM than non-Hispanic White individuals (aOR, 0.77; 95% CI, 0.76–0.78; P < .001).
+
+```{r, logistic_model, echo = FALSE}
+m1    <- glm(gdm ~ MAGER, data = d_cohort, family = binomial)
+m2    <- glm(gdm ~ MAGER + race_eth, data = d_cohort, family = binomial)
+m3    <- glm(gdm ~ MAGER + race_eth + BMI + educ + parity, data = d_cohort, family = binomial)
+
+
+df_m3 <- tidy(m3) |>
+  filter(term != "(Intercept)") |>
+  mutate(
+    aOR = exp(estimate),
+    CI_low = exp(estimate - 1.96 * std.error),
+    CI_high = exp(estimate + 1.96 * std.error),
+    `aOR (95% CI)` = sprintf("%.2f (%.2f–%.2f)", aOR, CI_low, CI_high),
+    p_formatted = ifelse(p.value < 0.001, "<0.001", sprintf("%.3f", p.value))
+  ) |>
+  select(term, `aOR (95% CI)`, p_formatted)
+
+print(df_m3)
+
+```
+
+# How is gestational diabetes related to adverse neonatal outcomes?
+
+## Birthweight and macrosomnia
+Mean infant birthweight was modestly higher among deliveries complicated by GDM (3,284 g [SD, 564 g]; n = 304,522) than among deliveries without GDM (3,276 g [SD, 556 g]; n = 3,130,301). Unadjusted prevalence of macrosomia (>4,000 g) was 8.3% among pregnancies with GDM compared with 7.2% among those without GDM. 
+
+In multivariable logistic regression adjusting for maternal age, race and ethnicity, prepregnancy BMI, educational attainment, parity, and infant sex, GDM was associated with 2.6% higher odds of macrosomia (aOR, 1.026; 95% CI, 1.011–1.041; P < .001).
+
+```{r, echo = FALSE}
+d_cohort <- d_cohort |>
+  mutate(
+    gdm       = as.integer(RF_GDIAB == "Y"),
+    preterm   = as.integer(COMBGEST < 37),
+    nicu      = as.integer(AB_NICU == "Y"),
+    lbw       = as.integer(DBWT < 2500),
+    macro     = as.integer(DBWT > 4000),
+    low_apgar = as.integer(APGAR5 < 7),
+    vent      = as.integer(AB_AVEN1 == "Y" | AB_AVEN6 == "Y"),
+  )
+```
+
+
+```{r, echo = FALSE}
+d_cohort |>
+  filter(!is.na(gdm), !is.na(DBWT)) |>
+  group_by(gdm) |>
+  summarise(
+    n = n(),
+    mean_bw = mean(DBWT),
+    sd_bw = sd(DBWT), 
+    pct_macro = mean(macro, na.rm = TRUE) * 100
+  )
+
+
+m_macro <- glm(macro ~ gdm + MAGER + race_eth + BMI + educ + parity + SEX, 
+               data = d_cohort, family = binomial)
+
+tidy(m_macro) |>
+  filter(term == "gdm") |>
+  mutate(
+    aOR     = exp(estimate),
+    CI_low  = exp(estimate - 1.96 * std.error),
+    CI_high = exp(estimate + 1.96 * std.error)
+  ) |>
+  select(term, aOR, CI_low, CI_high, p.value)
+```
+
+## Pre-term delivery
+Deliveries complicated by GDM had a preterm birth (<37 weeks) rate of 13.2% (40,270 of 304,574 births), compared with 10.2% (319,286 of 3,130,674 births) among deliveries without GDN.
+
+In multivariable logistic regression adjusting for maternal age, race and ethnicity, prepregnancy BMI, educational attainment, parity, and infant sex, GDM was associated with 24% higher odds of preterm birth (<37 weeks of gestation) (aOR, 1.24; 95% CI, 1.23–1.25; P < .001). 
+
+```{r, echo = FALSE}
+preterm_summary <- d_cohort |>
+  filter(!is.na(gdm), !is.na(preterm)) |>
+  group_by(gdm) |>
+  summarise(
+    total_births  = n(),
+    preterm_cases = sum(preterm),
+    preterm_pct   = mean(preterm) * 100
+  )
+
+print(preterm_summary)
+
+m_preterm <- glm(preterm ~ gdm + MAGER + race_eth + BMI + educ + parity + SEX,
+                 data = d_cohort, family = binomial)
+
+# Extract clean aOR and 95% CI for GDM
+tidy(m_preterm) |>
+  filter(term == "gdm") |>
+  mutate(
+    aOR     = exp(estimate),
+    CI_low  = exp(estimate - 1.96 * std.error),
+    CI_high = exp(estimate + 1.96 * std.error)
+  ) |>
+  select(term, aOR, CI_low, CI_high, p.value)
+
+```
+
+## NICU admission
+Newborns born to mothers with GDM had a substantially higher unadjusted rate of neonatal intensive care unit (NICU) admission (12.1%; 36,665 of 304,159 births) than newborns unexposed to GDM (8.5%; 266,592 of 3,128,702 births).
+
+In multivariable logistic regression adjusting for maternal age, race and ethnicity, prepregnancy BMI, educational attainment, parity, and infant sex, GDM was associated with 34% higher odds of NICU admission (aOR, 1.34; 95% CI, 1.32–1.35; P < .001). 
+
+```{r, echo = FALSE}
+nicu_summary <- d_cohort |>
+  filter(!is.na(gdm), !is.na(nicu)) |>
+  group_by(gdm) |>
+  summarise(
+    total_births = n(),
+    nicu_cases   = sum(nicu),
+    nicu_pct     = mean(nicu) * 100
+  )
+nicu_summary
+
+
+m_nicu <- glm(nicu ~ gdm + MAGER + race_eth + BMI + educ + parity + SEX,
+              data = d_cohort, family = binomial)
+
+# Extract clean aOR and 95% CI for GDM
+tidy(m_nicu) |>
+  filter(term == "gdm") |>
+  mutate(
+    aOR     = exp(estimate),
+    CI_low  = exp(estimate - 1.96 * std.error),
+    CI_high = exp(estimate + 1.96 * std.error)
+  ) |>
+  select(term, aOR, CI_low, CI_high, p.value)
+```
+
+
+
+
+
+

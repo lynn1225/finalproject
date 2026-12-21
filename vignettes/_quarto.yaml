@@ -1,0 +1,5 @@
+project:
+  render:
+  - '*.qmd'
+url: https://lynn1225.github.io/finalproject/
+destination: docs

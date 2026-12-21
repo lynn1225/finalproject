@@ -1,0 +1,11 @@
+.Rproj.user
+.Rhistory
+.RData
+.Ruserdata
+vignettes/*.html
+natality2025/
+vignettes/natality2025/
+.RDataTmp
+.RData
+.Rhistory
+*.zip

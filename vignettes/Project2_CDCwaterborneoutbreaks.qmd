@@ -1,0 +1,400 @@
+---
+title: "Waterborne disease outbreaks"
+author: "Lynn Bi"
+date: "December 18, 2026"
+format: html
+---
+
+# Overview:
+The two questions I aim to answer in the following analysis include:
+
+1. How does the number and population-adjusted rates of outbreaks, illnesses and deaths (crude and population-adjusted) change between 1971 and 2023 in each state and nation-wide?
+
+2. How do outbreaks in healthcare or long-term settings differ from outbreaks in residential/community/recreational settings in terms of case-fatality rates?
+
+# Crude and population-adjusted rates of outbreaks, illnesses and deaths 
+Here, we study how the number and population-adjusted rates of outbreaks, illnesses and deaths (crude and population-adjusted) change between 1971 and 2023 in each state and nation-wide. 
+
+Between 1971 and 2023, a total of 66,713 waterborne disease outbreaks, 2,218,318 illnesses, and 58,785 deaths were recorded across the 50 U.S. states in the surveillance dataset. Counts were standardized against decennial U.S. Census resident population estimates to generate annual crude totals and population-adjusted rates per 1,000,000 residents.
+
+```{r, echo = FALSE}
+#| output: false
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(patchwork)
+library(scales)
+library(usmap)
+library(stringr)
+```
+
+```{r, echo = FALSE}
+#| output: false
+
+data(waterborne, package="finalproject")
+outbreaks <- bind_rows(waterborne) %>%
+  as.data.frame() %>%
+  mutate(
+    year             = as.integer(year),
+    illnesses        = as.numeric(illnesses),
+    hospitalizations = as.numeric(hospitalizations),
+    deaths           = as.numeric(deaths),
+    decade           = (year %/% 10) * 10
+  )
+
+outbreaks
+dim(outbreaks)     # number of outbreaks and variables
+names(outbreaks)   # variable names
+str(outbreaks)     # types and example values
+summary(outbreaks) # ranges for numeric variables; summaries for others
+```
+
+```{r, echo = FALSE}
+#| output: false
+population <- read.csv("~/Documents/MPHChan_2026-2027/BST260/finalproject/vignettes/apportionment.csv")
+
+pop_clean <- population %>%
+  mutate(
+    state    = trimws(Name),
+    decade   = as.integer(Year),
+    pop_size = as.numeric(gsub(",", "", trimws(as.character(Resident.Population))))
+  ) %>%
+  select(state, decade, pop_size)
+```
+
+```{r, echo = FALSE}
+state_annual <- outbreaks %>%
+  filter(!is.na(year), state %in% pop_clean$state) %>%
+  group_by(state, year) %>%
+  summarise(
+    crude_outbreaks        = n(),
+    crude_illnesses        = sum(illnesses, na.rm = TRUE),
+    crude_hospitalizations = sum(hospitalizations, na.rm = TRUE),
+    crude_deaths           = sum(deaths, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  complete(
+    state = unique(pop_clean$state),
+    year  = seq(min(year), max(year)),
+    fill  = list(
+      crude_outbreaks        = 0,
+      crude_illnesses        = 0,
+      crude_hospitalizations = 0,
+      crude_deaths           = 0
+    )
+  ) %>%
+  mutate(decade = (year %/% 10) * 10) %>%
+  left_join(pop_clean, by = c("state", "decade")) %>%
+  mutate(
+    # State-level annual rates per 1,000,000 residents
+    adj_outbreaks        = (crude_outbreaks / pop_size) * 1e6,
+    adj_illnesses        = (crude_illnesses / pop_size) * 1e6,
+    adj_hospitalizations = (crude_hospitalizations / pop_size) * 1e6,
+    adj_deaths           = (crude_deaths / pop_size) * 1e6
+  )
+```
+
+```{r, echo = FALSE}
+annual_national <- state_annual %>%
+  group_by(year) %>%
+  summarise(
+    crude_outbreaks        = sum(crude_outbreaks),
+    crude_illnesses        = sum(crude_illnesses),
+    crude_hospitalizations = sum(crude_hospitalizations),
+    crude_deaths           = sum(crude_deaths),
+    us_pop                 = sum(pop_size, na.rm = TRUE),
+    adj_outbreaks          = (crude_outbreaks / us_pop) * 1e6,
+    adj_illnesses          = (crude_illnesses / us_pop) * 1e6,
+    adj_hospitalizations   = (crude_hospitalizations / us_pop) * 1e6,
+    adj_deaths             = (crude_deaths / us_pop) * 1e6,
+    .groups = "drop"
+  )
+```
+
+The plots of crude counts and population-adjusted rates of outbreaks, illnesses, and deaths over time nationally are shown below.
+
+```{r, echo = FALSE}
+# Row 1: Outbreaks (Crude & Adjusted)
+national_crude_out <- ggplot(annual_national, aes(x = year, y = crude_outbreaks)) +
+  geom_line(linewidth = 0.5) +
+  scale_x_continuous(breaks = c(1980, 2000, 2020)) +
+  scale_y_continuous(labels = label_comma()) +
+  labs(title = "Annual Crude Outbreaks", x = NULL, y = "Outbreaks") +
+  theme_minimal(base_size = 9) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 6.5))
+
+national_adj_out <- ggplot(annual_national, aes(x = year, y = adj_outbreaks)) +
+  geom_line(linewidth = 0.5) +
+  scale_x_continuous(breaks = c(1980, 2000, 2020)) +
+  scale_y_continuous(labels = label_comma()) +
+  labs(title = "Annual Population-Adjusted Outbreaks (per 1M)", x = NULL, y = "Rate per 1M") +
+  theme_minimal(base_size = 9) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 6.5))
+
+# Row 2: Illnesses (Crude & Adjusted)
+national_crude_ill <- ggplot(annual_national, aes(x = year, y = crude_illnesses)) +
+  geom_line(linewidth = 0.5) +
+  scale_x_continuous(breaks = c(1980, 2000, 2020)) +
+  scale_y_continuous(labels = label_comma()) +
+  labs(title = "Annual Crude Illnesses", x = NULL, y = "Illnesses") +
+  theme_minimal(base_size = 9) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 6.5))
+
+national_adj_ill <- ggplot(annual_national, aes(x = year, y = adj_illnesses)) +
+  geom_line(linewidth = 0.5) +
+  scale_x_continuous(breaks = c(1980, 2000, 2020)) +
+  scale_y_continuous(labels = label_comma()) +
+  labs(title = "Annual Population-Adjusted Illnesses (per 1M)", x = NULL, y = "Rate per 1M") +
+  theme_minimal(base_size = 9) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 6.5))
+
+# Row 3: Deaths (Crude & Adjusted)
+national_crude_deaths <- ggplot(annual_national, aes(x = year, y = crude_deaths)) +
+  geom_line(linewidth = 0.5) +
+  scale_x_continuous(breaks = c(1980, 2000, 2020)) +
+  scale_y_continuous(labels = label_comma()) +
+  labs(title = "Annual Crude Deaths", x = "Year", y = "Deaths") +
+  theme_minimal(base_size = 9) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 6.5))
+
+national_adj_deaths <- ggplot(annual_national, aes(x = year, y = adj_deaths)) +
+  geom_line(linewidth = 0.5) +
+  scale_x_continuous(breaks = c(1980, 2000, 2020)) +
+  scale_y_continuous(labels = label_comma()) +
+  labs(title = "Annual Population-Adjusted Deaths (per 1M)", x = "Year", y = "Rate per 1M") +
+  theme_minimal(base_size = 9) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 6.5))
+
+# Combine into a 3x2 grid (3 rows, 2 columns)
+(national_crude_out | national_adj_out) /
+(national_crude_ill | national_adj_ill) /
+(national_crude_deaths | national_adj_deaths) +
+  plot_annotation(
+    title = "U.S. Waterborne Outbreaks, Illnesses, and Deaths (1971–2023)",
+    subtitle = "Comparison of crude counts (left) vs. population-adjusted rates per 1M residents (right)"
+  )
+```
+
+A heat-map of population-adjusted rates of outbreaks, illnesses, and deaths over time for each state are shown below. See Appendix for the plots of crude counts and population-adjusted rates of outbreaks, illnesses, and deaths over time per state.
+```{r, echo = FALSE}
+state_annual %>%
+  mutate(decade_label = paste0(decade, "s")) %>%
+  group_by(state, decade_label) %>%
+  summarise(adj_outbreaks = sum(adj_outbreaks, na.rm = TRUE), .groups = "drop") %>%
+  plot_usmap(
+    data      = .,
+    values    = "adj_outbreaks",
+    regions   = "states",
+    color     = "white",
+    linewidth = 0.2
+  ) +
+  facet_wrap(~ decade_label, ncol = 3) +
+  scale_fill_viridis_c(
+    option    = "plasma",
+    direction = -1,
+    name      = "Outbreaks\n(per 1M)",
+    labels    = label_comma()
+  ) +
+  labs(
+    title    = "U.S. Population-Adjusted Waterborne Outbreaks by State and Decade",
+    subtitle = "Cumulative outbreaks per 1,000,000 residents per state"
+  ) +
+  theme(
+    legend.position  = "right",
+    strip.text       = element_text(face = "bold", size = 10),
+    strip.background = element_rect(fill = "grey92", color = NA)
+  )
+
+
+state_annual %>%
+  mutate(decade_label = paste0(decade, "s")) %>%
+  group_by(state, decade_label) %>%
+  summarise(adj_illnesses = sum(adj_illnesses, na.rm = TRUE), .groups = "drop") %>%
+  plot_usmap(
+    data      = .,
+    values    = "adj_illnesses",
+    regions   = "states",
+    color     = "white",
+    linewidth = 0.2
+  ) +
+  facet_wrap(~ decade_label, ncol = 3) +
+  scale_fill_viridis_c(
+    option    = "plasma",
+    direction = -1,
+    name      = "Illnesses\n(per 1M)",
+    trans     = "pseudo_log",
+    breaks    = c(0, 100, 1000, 10000, 80000),
+    labels    = label_comma()
+  ) +
+  labs(
+    title    = "U.S. Population-Adjusted Waterborne Illnesses by State and Decade",
+    subtitle = "Cumulative illnesses per 1,000,000 residents per state (pseudo-log scale)"
+  ) +
+  theme(
+    legend.position  = "right",
+    strip.text       = element_text(face = "bold", size = 10),
+    strip.background = element_rect(fill = "grey92", color = NA)
+  )
+
+
+state_annual %>%
+  mutate(decade_label = paste0(decade, "s")) %>%
+  group_by(state, decade_label) %>%
+  summarise(adj_deaths = sum(adj_deaths, na.rm = TRUE), .groups = "drop") %>%
+  plot_usmap(
+    data      = .,
+    values    = "adj_deaths",
+    regions   = "states",
+    color     = "white",
+    linewidth = 0.2
+  ) +
+  facet_wrap(~ decade_label, ncol = 3) +
+  scale_fill_viridis_c(
+    option    = "plasma",
+    direction = -1,
+    name      = "Deaths\n(per 1M)",
+    labels    = label_comma()
+  ) +
+  labs(
+    title    = "U.S. Population-Adjusted Waterborne Deaths by State and Decade",
+    subtitle = "Cumulative deaths per 1,000,000 residents per state"
+  ) +
+  theme(
+    legend.position  = "right",
+    strip.text       = element_text(face = "bold", size = 10),
+    strip.background = element_rect(fill = "grey92", color = NA)
+  )
+```
+
+
+# How does case-fatality rate differ by setting?
+
+To evaluate clinical severity across exposure environments, outbreak settings were classified into two mutually exclusive categories: (1) Healthcare / Long-Term Care (hospitals, nursing homes, assisted-living facilities, clinics, and rehabilitation centers) and (2) General/Community. For each setting, we calculated the total number of outbreaks, percentage of outbreaks resulting in at least one fatality (deaths > 0), pooled case-fatality ratio (total deaths / total illnesses), and median outbreak size (with interquartile range).
+
+Across 60,804 outbreaks with documented exposure settings (corresponding to 2,049,490 illnesses and 2,361 deaths), Community settings represented 62.3% of all reported outbreaks (n = 37,899) and 68.6% of all illnesses (n = 1,406,119), while Healthcare facilities accounted for 37.7% of all reported outbreaks (n = 22,905) and 31.4% of all illnesses (n = 643,371). Despite comprising a smaller proportion of outbreaks and illnesses, Healthcare facilities accounted for 67.6% of all documented fatalities and 72.8% of all fatal outbreaks. The pooled case-fatality ratio (CFR) in healthcare facilities is 0.25%, approximately 5 times higher than the 0.05% pooled CFR observed in Community settings. 
+
+Binary logistic regression evaluating the likelihood of fatal outbreak occurrence (deaths > 0) confirmed a statistically significant difference between settings. Healthcare facilities had 4.60 times the odds (95% CI: 4.10–5.16; p < 0.001) of resulting in at least one fatality, compared to community settings. These findings indicates that healthcare environments experience substantially elevated outbreak mortality compared to community settings.
+
+
+```{r, echo = FALSE}
+library(dplyr)
+library(stringr)
+library(knitr)
+
+# 1. Classify into 2 groups: Community (Reference) vs. Healthcare
+settings <- outbreaks %>%
+  mutate(
+    setting_group = case_when(
+      str_detect(tolower(setting), "hospital|long-term|nursing|assisted|health|clinic|rehab") ~ "Healthcare",
+      !is.na(setting) & setting != "" ~ "Community",
+      TRUE ~ NA_character_
+    ),
+    # Set "Community" first as the baseline reference group
+    setting_group = factor(setting_group, levels = c("Community", "Healthcare")),
+    any_death     = ifelse(!is.na(deaths) & deaths > 0, 1, 0),
+    cfr           = ifelse(!is.na(deaths) & !is.na(illnesses) & illnesses > 0,
+                           pmin(deaths / illnesses, 1), NA_real_)
+  ) %>%
+  filter(!is.na(setting_group))
+
+# 2. Fit logistic regression model
+death_glm <- glm(any_death ~ setting_group, data = settings, family = binomial())
+or_table  <- exp(cbind(OR = coef(death_glm), confint(death_glm)))
+print(round(or_table, 2))
+
+# 3. Generate the 2-group summary table
+setting_summary <- settings %>%
+  group_by(setting_group) %>%
+  summarise(
+    Outbreaks            = n(),
+    `Total Illnesses`    = sum(illnesses, na.rm = TRUE),
+    `Median Illnesses`   = median(illnesses, na.rm = TRUE),
+    `IQR Illnesses`      = IQR(illnesses, na.rm = TRUE),
+    `Total Deaths`       = sum(deaths, na.rm = TRUE),
+    `Outbreaks w/ Death` = sprintf("%d (%.1f%%)", sum(any_death), mean(any_death) * 100),
+    `Pooled CFR (%)`     = round((sum(deaths, na.rm = TRUE) / sum(illnesses, na.rm = TRUE)) * 100, 2),
+    .groups              = "drop"
+  )
+print(setting_summary)
+
+
+```
+
+
+
+# Appendix
+
+```{r, echo = FALSE}
+# Crude Outbreaks by state
+p_crude_out <- ggplot(state_annual, aes(x = year, y = crude_outbreaks)) +
+  geom_line(linewidth = 0.5) +
+  facet_wrap(~ state, ncol = 10) +
+  scale_x_continuous(breaks = c(1980, 2000, 2020)) +
+  labs(title = "Annual Crude Outbreaks by State", x = NULL, y = "Outbreaks") +
+  theme_minimal(base_size = 9) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 6.5))
+
+# Population-Adjusted Outbreaks by state
+p_adj_out <- ggplot(state_annual, aes(x = year, y = adj_outbreaks)) +
+  geom_line(linewidth = 0.5) +
+  facet_wrap(~ state, ncol = 10) +
+  scale_x_continuous(breaks = c(1980, 2000, 2020)) +
+  labs(title = "Annual Population-Adjusted Outbreaks (per 1M)", x = NULL, y = "Rate per 1M") +
+  theme_minimal(base_size = 9) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 6.5))
+
+p_crude_out
+p_adj_out
+
+```
+
+```{r, echo = FALSE}
+# Crude Illnesses by state
+p_crude_illness <- ggplot(state_annual, aes(x = year, y = crude_illnesses)) +
+  geom_line(linewidth = 0.5) +
+  facet_wrap(~ state, ncol = 10) +
+  scale_x_continuous(breaks = c(1980, 2000, 2020)) +
+  labs(title = "Annual Crude Illnesses by State", x = NULL, y = "Outbreaks") +
+  theme_minimal(base_size = 9) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 6.5))
+
+# Population-Adjusted Illnesses by state
+p_adj_illness <- ggplot(state_annual, aes(x = year, y = adj_illnesses)) +
+  geom_line(linewidth = 0.5) +
+  facet_wrap(~ state, ncol = 10) +
+  scale_x_continuous(breaks = c(1980, 2000, 2020)) +
+  labs(title = "Annual Population-Adjusted Illnesses (per 1M)", x = NULL, y = "Rate per 1M") +
+  theme_minimal(base_size = 9) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 6.5))
+
+p_crude_illness
+p_adj_illness
+```
+
+```{r, echo = FALSE}
+# Crude Deaths by state
+p_crude_deaths <- ggplot(state_annual, aes(x = year, y = crude_deaths)) +
+  geom_line(linewidth = 0.5) +
+  facet_wrap(~ state, ncol = 10) +
+  scale_x_continuous(breaks = c(1980, 2000, 2020)) +
+  labs(title = "Annual Crude Deaths by State", x = NULL, y = "Outbreaks") +
+  theme_minimal(base_size = 9) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 6.5))
+
+# Population-Adjusted Deaths by state
+p_adj_deaths <- ggplot(state_annual, aes(x = year, y = adj_deaths)) +
+  geom_line(linewidth = 0.5) +
+  facet_wrap(~ state, ncol = 10) +
+  scale_x_continuous(breaks = c(1980, 2000, 2020)) +
+  labs(title = "Annual Population-Adjusted Deaths (per 1M)", x = NULL, y = "Rate per 1M") +
+  theme_minimal(base_size = 9) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 6.5))
+
+p_crude_deaths
+p_adj_deaths
+```
+
+
+
+
+

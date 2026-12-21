@@ -1,17 +1,25 @@
-# bst260project-template
+# finalproject
 
-Instructions and template for projects for 2026 HSPH BST260
+Here, I analyze two separate datasets: - the 2025 NCHS Natality
+database - the CDC foodborne and waterborne disease outbreak
+surveillance data
 
-Your project will be a working GitHub pages site that presents your
-interpretation of features of public health datasets.
+In the 2025 NCHS Natality database, I aim to explore the following
+questions related to maternal gestational diabetes: 1. \[Descriptive
+Epidemiology\] How do the maternal characteristics differ between
+mothers in the US diagnosed with maternal gestational diabetes vs not?
+2. \[GDM Association with adverse neonatal outcomes\] Adjusting for age,
+race/ethnicity, socioeconomic factors, parity, pre-gestational BMI and
+infant sex, how is maternal gestational diabetes associated with adverse
+neonatal outcomes, including macrosomnia, preterm delivery and NICU
+admission?
 
-Please see
-[instructions](https://vjcitn.github.io/bst260project-template/articles/instructions.html)
-to set up the infrastructure for your project and to learn about
-available datasets
-
-Please see [project suggestion
-text](https://vjcitn.github.io/bst260project-template/articles/stubs.html)
-for some suggestions of how you might proceed with project work on
-selected datasets. More content will be added to this page in the near
-future.
+In the CDC foodborne and waterborne disease outbreak surveillance data,
+I aim to explore the following questions: 1. \[Descriptive
+Epidemiology\] How does the number and population-adjusted rates of
+outbreaks, illnesses and deaths (crude and population-adjusted) change
+between 1971 and 2023 in each state and nation-wide? 2. \[Setting
+Association with Outbreak Severity\] How do outbreaks in healthcare or
+long-term settings differ from outbreaks in
+residential/community/recreational settings in terms of outbreak
+severity (e.g. case-fatality rate)?
